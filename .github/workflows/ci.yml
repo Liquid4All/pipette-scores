@@ -8,10 +8,13 @@ on:
   pull_request:
     # Release branches too, so a cherry-picked fix still gets CI.
     branches: [main, 'release/**']
+  # Nightly, so a break from a toolchain, image or dependency shows without a merge. Never publishes.
+  schedule:
+    - cron: "30 5 * * *"
 
 concurrency:
-  # Only pull requests supersede each other. Pushes key on run_id, so a second
-  # push to a release branch cannot cancel an in-flight publish.
+  # Only pull requests supersede each other. Pushes and nightly runs key on
+  # run_id, so a second push to a release branch cannot cancel an in-flight publish.
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
@@ -128,13 +131,13 @@ jobs:
           lfs: true
       - uses: docker/setup-buildx-action@v4
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build image (pushed by digest, except on pull requests)
+      - name: Build image (pushed by digest on pushes only)
         id: build
         uses: docker/build-push-action@v7
         env:
@@ -149,7 +152,7 @@ jobs:
           # release branches push. Digest-only push needs the `outputs` form,
           # so the whole exporter switches rather than a `push:` flag.
           outputs: >-
-            ${{ github.event_name == 'pull_request'
+            ${{ github.event_name != 'push'
               && 'type=cacheonly'
               || format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', needs.release-metadata.outputs.image) }}
           # Per-arch + per-branch cache scope, with main as fallback so cold
@@ -159,7 +162,7 @@ jobs:
             type=gha,scope=docker-${{ matrix.arch }}-main
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}-${{ github.ref_name }}
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
@@ -168,7 +171,7 @@ jobs:
           mkdir -p /tmp/digests
           touch "/tmp/digests/${DIGEST#sha256:}"
       - uses: actions/upload-artifact@v6
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push'
         with:
           name: docker-digest-${{ matrix.arch }}
           path: /tmp/digests/*
@@ -176,7 +179,7 @@ jobs:
           retention-days: 1
 
   docker-image-publish:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push'
     needs: [release-metadata, docker-image-build]
     permissions:
       contents: read
